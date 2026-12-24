@@ -176,8 +176,17 @@ def _split_owner_table(table_name):
 # ---------------------------------------------------------------------------
 # Stream XML parsing helpers
 # ---------------------------------------------------------------------------
+# Modeler stream XML can represent nodes either as <ODBCImportNode ...> or as
+# <node ... type="ODBCImportNode"> (the node type inside another opening tag),
+# so match the opening tag that contains the type name, not just a tag whose
+# name is the type.
 _ODBC_NODE_RE = re.compile(
-    r"<(ODBCImportNode|ODBCExportNode)\b.*?</properties>", re.DOTALL)
+    r"<(?!/)[^>]*\b(ODBCImportNode|ODBCExportNode)\b[^>]*>.*?</properties>",
+    re.DOTALL)
+# Fallback for unusual stream XML where the type name is not inside an opening
+# tag; mirrors the original script's permissive match.
+_ODBC_NODE_FALLBACK_RE = re.compile(
+    r"(ODBCImportNode|ODBCExportNode)\b.*?</properties>", re.DOTALL)
 _UID_RE = re.compile(r'\buid="([^"]*)"')
 _TAG_RE_CACHE = {}
 _XML_ENTITY_RE = re.compile(
@@ -266,9 +275,13 @@ def build_stream_rows(xml_text, full_path_name, stream_name, last_saved_by,
                       last_saved_date):
     """Build CSV rows for all ODBC import/export nodes in one stream XML."""
     xml_text = _as_text(xml_text)
+    matches = list(_ODBC_NODE_RE.finditer(xml_text))
+    if not matches:
+        matches = list(_ODBC_NODE_FALLBACK_RE.finditer(xml_text))
+
     import_blocks = []
     export_blocks = []
-    for match in _ODBC_NODE_RE.finditer(xml_text):
+    for match in matches:
         if match.group(1) == "ODBCImportNode":
             import_blocks.append(match.group(0))
         else:
@@ -370,8 +383,13 @@ def export_streams(directory, output_path, skipped_path):
 
         streams = dizindeki_akislar(repository_handle, directory)
         _safe_print("Toplam akis sayisi: " + str(len(streams)))
+        if not streams:
+            _safe_print("UYARI: Klasorde akis bulunamadi: " + directory)
 
         remaining = len(streams)
+        written_rows = 0
+        skipped_streams = 0
+        empty_streams = 0
         for stream in streams:
             stream_name = _as_text(stream.getName())
             _safe_print("%d : %s" % (remaining, stream_name))
@@ -383,6 +401,7 @@ def export_streams(directory, output_path, skipped_path):
             except Exception:
                 _safe_print(stream_name + " skipped.")
                 skipped.write(_as_text(uri) + u"\n")
+                skipped_streams += 1
                 continue
 
             last_saved_by = _modified_by(stream)
@@ -393,9 +412,16 @@ def export_streams(directory, output_path, skipped_path):
                 xml_text, full_path_name, stream_name,
                 last_saved_by, last_saved_date)
 
+            if not rows:
+                empty_streams += 1
             for row in rows:
                 output.write(_csv_line(row))
+                written_rows += 1
             output.flush()
+
+        _safe_print("Yazilan satir sayisi: " + str(written_rows))
+        _safe_print("Atlanan akis sayisi: " + str(skipped_streams))
+        _safe_print("ODBC dugumu olmayan akis sayisi: " + str(empty_streams))
 
     finally:
         try:
