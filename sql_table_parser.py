@@ -23,8 +23,6 @@ functions are not returned.  Results are unique and ordered by the text
 position of their first occurrence.
 """
 
-from __future__ import unicode_literals
-
 try:
     _text_type = unicode
 except NameError:  # pragma: no cover - CPython 3
@@ -330,14 +328,14 @@ _JOIN_MODIFIERS = frozenset([
 
 
 class _Extractor(object):
-    def __init__(self, sql):
+    def __init__(self, sql, strict=True):
         self.sql = sql
         self.tokens = _Lexer(sql).tokenize()
-        self.match = self._build_paren_map()
+        self.match = self._build_paren_map(strict)
         # (source_position, raw_name, dedupe_key, statement_type)
         self.occurrences = []
 
-    def _build_paren_map(self):
+    def _build_paren_map(self, strict=True):
         match = {}
         stack = []
         for idx, tok in enumerate(self.tokens):
@@ -345,14 +343,22 @@ class _Extractor(object):
                 stack.append(idx)
             elif tok.kind == "SYM" and tok.value == ")":
                 if not stack:
-                    raise SQLParseError(
-                        "Unmatched ')' at position %d" % tok.start)
+                    if strict:
+                        raise SQLParseError(
+                            "Unmatched ')' at position %d" % tok.start)
+                    continue
                 open_idx = stack.pop()
                 match[open_idx] = idx
                 match[idx] = open_idx
         if stack:
-            tok = self.tokens[stack[-1]]
-            raise SQLParseError("Unmatched '(' at position %d" % tok.start)
+            if strict:
+                tok = self.tokens[stack[-1]]
+                raise SQLParseError(
+                    "Unmatched '(' at position %d" % tok.start)
+            # Best-effort mode: treat each unmatched '(' as an empty group so
+            # parsing continues with the tokens that follow it.
+            for open_idx in stack:
+                match[open_idx] = open_idx
         return match
 
     # ------------------------------------------------------------------
@@ -1277,6 +1283,12 @@ class _Extractor(object):
                 if self._is_sym(tok, ","):
                     i += 1
                     continue
+                # In non-strict mode an unmatched '(' is mapped to itself;
+                # skip it without losing the current table-factor position.
+                if (self._is_sym(tok, "(") and
+                        self.match.get(i) == i):
+                    i += 1
+                    continue
                 jlen = self._join_length(i, end)
                 if jlen:
                     i += jlen
@@ -1778,7 +1790,7 @@ class _Extractor(object):
         return j, alias_key, consumed
 
 
-def extract_tables(sql, with_statement=True):
+def extract_tables(sql, with_statement=True, strict=True):
     """Return unique database table references in ``sql``.
 
     By default the result is a list of ``(statement_type, table_name)``
@@ -1794,6 +1806,10 @@ def extract_tables(sql, with_statement=True):
     Set ``with_statement=False`` (or call :func:`extract_table_names`) to get
     the previous list-of-strings result.
 
+    With ``strict=True`` (the default), unbalanced parentheses raise
+    :class:`SQLParseError`.  With ``strict=False``, unmatched parentheses are
+    ignored/repaired best-effort so parsing can continue.
+
     ``sql`` may contain one statement or a semicolon-separated script.
     Table names are returned as they appear in the SQL (including schema,
     database/catalog, dblink, and identifier quoting) in textual order of
@@ -1802,12 +1818,12 @@ def extract_tables(sql, with_statement=True):
     """
     if not isinstance(sql, (str, _text_type)):
         raise TypeError("sql must be a string")
-    return _Extractor(sql).run(with_statement=with_statement)
+    return _Extractor(sql, strict=strict).run(with_statement=with_statement)
 
 
-def extract_table_names(sql):
+def extract_table_names(sql, strict=True):
     """Return unique table names without statement types (old behavior)."""
-    return extract_tables(sql, with_statement=False)
+    return extract_tables(sql, with_statement=False, strict=strict)
 
 
 __all__ = ["extract_tables", "extract_table_names", "SQLParseError"]

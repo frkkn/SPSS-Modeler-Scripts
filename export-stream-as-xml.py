@@ -398,7 +398,16 @@ def build_stream_rows(xml_text, full_path_name, stream_name, last_saved_by,
 
         elif import_mode == "query":
             query_text = _tag_text(block, "queryText")
-            tables = extract_tables(query_text)
+            try:
+                # strict=False keeps going if a stored query has an
+                # unmatched parenthesis instead of aborting the whole export.
+                tables = extract_tables(query_text, strict=False)
+            except Exception:
+                exc = sys.exc_info()[1]
+                _safe_print(
+                    "Query parse error (stream: %s, node: %s): %s" %
+                    (stream_name, node_id, exc))
+                tables = []
             for action, table_name in tables:
                 owner, table = _split_owner_table(table_name)
                 table = table.replace(u'"', u"")
@@ -550,9 +559,16 @@ def export_streams(directories, output_path, skipped_path,
                 skipped_streams += 1
                 continue
 
-            rows = build_stream_rows(
-                xml_text, full_path_name, stream_name,
-                last_saved_by, last_saved_date)
+            try:
+                rows = build_stream_rows(
+                    xml_text, full_path_name, stream_name,
+                    last_saved_by, last_saved_date)
+            except Exception:
+                exc = sys.exc_info()[1]
+                _safe_print("%s skipped (%s)." % (stream_name, exc))
+                skipped.write(_as_text(uri) + u"\n")
+                skipped_streams += 1
+                continue
 
             if not rows:
                 empty_streams += 1
